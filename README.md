@@ -18,7 +18,7 @@ Island 适配浅色和深色模式，并分别保存两套配色。对话宽度�
 
 ## 自定义指令
 
-在「设置 → 个性化 → 自定义指令」打开 Codex 原生编辑器，用工具栏的「指令文件」下拉框选择已安装且受支持的 CLI。点「同步」可把 Codex 的全局 `AGENTS.md` 写入该 CLI 的全局指令文件。以后再次同步只更新同步段，保留文件里的其他内容。
+在「设置 → 个性化」里，从「Codex 记忆」旁的下拉菜单选择本机或已连接的 SSH 主机。再打开「自定义指令」下的 `AGENTS.md`，用工具栏的「指令文件」下拉框选择已安装且受支持的 CLI。点「同步」可把 Codex 的全局指令写入该 CLI 的全局指令文件。以后再次同步只更新同步段，保留文件里的其他内容。
 
 ## English
 
@@ -26,4 +26,4 @@ Island is an appearance extension for Codex Desktop running through CodexHost. I
 
 Search for **Island** in the CodexHost extension center, or import the ZIP from GitHub Releases. In Codex, open **Settings → Appearance → Theme → Custom themes** and choose **Island Frosted Glass**. Set and reset the window, conversation list, chat area, and right-panel colors individually. Hover near either edge of the conversation and drag to resize, or double-click to reset.
 
-Under **Settings → Personalization → Custom instructions**, choose an installed, supported CLI to edit its instruction file. **Sync** copies the global Codex `AGENTS.md` into a marked block inside that file. Later syncs update the marked block and preserve the surrounding text.
+In **Settings → Personalization**, use the menu next to **Codex memory** to choose your computer or a connected SSH host. Open **AGENTS.md** under **Custom instructions**, then choose an installed, supported CLI to edit its instruction file. **Sync** copies the global Codex `AGENTS.md` into a marked block inside that file. Later syncs update the marked block and preserve the surrounding text.
