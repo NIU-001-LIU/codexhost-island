@@ -1,23 +1,28 @@
 {
   "manifestVersion": 2,
   "id": "codexhost-chat-width",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "name": { "en": "Island for Codex", "zh-CN": "Island · Codex 界面优化" },
   "description": {
-    "en": "A cleaner Codex workspace with floating panels, custom colors, and adjustable chat width.",
-    "zh-CN": "把 Codex 界面整理成简洁的悬浮岛，自定义面板配色，并随手调整对话宽度。"
+    "en": "Floating panels, custom colors, and adjustable chat width for Codex. Edit and sync CLI instructions from native settings.",
+    "zh-CN": "简洁的悬浮岛、自定义配色和可调对话宽度。也可以在 Codex 原生设置里编辑和同步 CLI 的全局指令。"
   },
   "details": {
-    "en": "In Settings → Appearance → Theme → Custom themes, choose island 毛玻璃. The theme follows light and dark mode, and you can customize the window, conversation list, chat area, and right panel separately. Drag either edge of the conversation to adjust its width, or double-click to reset.",
-    "zh-CN": "在「设置 → 外观 → 主题 → 自定义主题」中选择「island 毛玻璃」。主题适配浅色和深色模式，可分别设置窗口底色、左侧会话栏、中间对话区和右侧面板的颜色。靠近聊天内容两侧可拖动调宽，双击恢复默认宽度。"
+    "en": "Choose Island Frosted Glass in Settings → Appearance → Theme → Custom themes. The layout follows light and dark mode, supports four independent panel colors, and lets you drag either edge of the chat to resize it. Under Personalization → Custom instructions, switch between supported CLI instruction files and sync the global Codex AGENTS.md on demand. Island follows Codex's display language, with English as the fallback.",
+    "zh-CN": "在「设置 → 外观 → 主题 → 自定义主题」选择「island 毛玻璃」。主题适配浅色和深色模式，支持四个区域单独配色，拖动对话两侧可调宽。在「个性化 → 自定义指令」里切换受支持的 CLI 指令文件，并按需同步 Codex 的全局 AGENTS.md。界面文案跟随 Codex 的语言设置。"
   },
   "author": "NIU-001-LIU",
   "repository": "https://github.com/NIU-001-LIU/codexhost-island",
   "categories": ["appearance", "interface"],
-  "screenshots": ["assets/island-dark.png", "assets/island-light.png"],
+  "icon": "assets/island-icon.png",
+  "screenshots": ["assets/island-cover.png", "assets/island-dark.png", "assets/island-light.png"],
   "desktop": {
     "apiVersion": 1,
     "script": "chat-width.js",
     "style": "chat-width.css"
+  },
+  "backend": {
+    "apiVersion": 1,
+    "entry": "instructions-backend.mjs"
   }
 }

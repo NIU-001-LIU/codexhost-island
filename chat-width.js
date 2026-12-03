@@ -6,6 +6,21 @@ define({
     const settings = await api.storage.get().catch(() => ({}));
     if (api.signal.aborted) return;
 
+    const isChinese = () => /^zh(?:-|$)/i.test(document.documentElement.lang || navigator.language);
+    const local = (zh, en) => isChinese() ? zh : en;
+    const languageListeners = new Set();
+    const language = {
+      getSnapshot: isChinese,
+      subscribe(listener) {
+        languageListeners.add(listener);
+        return () => languageListeners.delete(listener);
+      },
+    };
+    function localize(update) {
+      languageListeners.add(update);
+      update();
+    }
+
     let width = Number.isFinite(settings.width) && settings.width >= minWidth ? settings.width : null;
     let timeline;
     let backdrop;
@@ -58,16 +73,16 @@ define({
       for (const handle of handles) handle.style.setProperty("--cx-chat-width-pointer-y", `${y}px`);
     }
 
-    const chinese = (document.documentElement.lang || navigator.language).startsWith("zh");
-    const label = chinese ? "调整对话宽度" : "Resize conversation";
     const handles = ["left", "right"].map((edge) => {
       const direction = edge === "left" ? -1 : 1;
       const handle = document.createElement("button");
       handle.type = "button";
       handle.className = "cx-chat-width-handle";
-      handle.title = chinese ? "拖动调整对话宽度，双击恢复默认" : "Drag to resize, double-click to reset";
       handle.setAttribute("role", "separator");
-      handle.setAttribute("aria-label", label);
+      localize(() => {
+        handle.title = local("拖动调整对话宽度，双击恢复默认", "Drag to resize, double-click to reset");
+        handle.setAttribute("aria-label", local("调整对话宽度", "Resize conversation"));
+      });
       handle.setAttribute("aria-orientation", "vertical");
       handle.setAttribute("aria-valuemin", String(minWidth));
 
@@ -147,6 +162,7 @@ define({
         }
       }
       update();
+
       syncAppearance();
     }
 
@@ -155,7 +171,13 @@ define({
     }
 
     const resize = new ResizeObserver(schedule);
+    let chinese = isChinese();
     const mutations = new MutationObserver((changes) => {
+      const nextChinese = isChinese();
+      if (chinese !== nextChinese) {
+        chinese = nextChinese;
+        for (const update of languageListeners) update();
+      }
       if (appearanceMode === "macos" && changes.some((change) => change.attributeName === "data-theme")) {
         refreshFrostedColors();
       }
@@ -165,6 +187,7 @@ define({
       cancelAnimationFrame(frame);
       resize.disconnect();
       mutations.disconnect();
+      languageListeners.clear();
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter((entry) => entry !== sheet);
     });
     // ========== 4. Independent window and panel colors ==========
@@ -172,25 +195,25 @@ define({
       {
         key: "windowColor",
         label: { en: "Window background", "zh-CN": "窗口底色" },
-        description: "Set the background behind the menu bar and navigation rail",
+        description: ["设置菜单栏和最左侧导航栏后方的颜色", "Set the background behind the menu bar and navigation rail"],
         selector: "[data-app-shell-frame]",
       },
       {
         key: "sidebarColor",
         label: { en: "Conversation list", "zh-CN": "左侧会话栏" },
-        description: "Set the background behind conversations and projects",
+        description: ["设置会话和项目列表的背景色", "Set the background behind conversations and projects"],
         selector: "[data-sidebar-navigation-root] [data-slate-sidebar-content]",
       },
       {
         key: "conversationColor",
         label: { en: "Conversation", "zh-CN": "中间对话区" },
-        description: "Set the background around messages and the composer",
+        description: ["设置消息和输入框周围的背景色", "Set the background around messages and the composer"],
         selector: "[data-app-shell-main-content-layout]",
       },
       {
         key: "rightPanelColor",
         label: { en: "Right panel", "zh-CN": "右侧面板" },
-        description: "Set the background of the tabs on the right",
+        description: ["设置右侧标签页区域的背景色", "Set the background of the tabs on the right"],
         selector: "[data-app-shell-tabs]",
       },
     ].map((panel) => {
@@ -300,7 +323,6 @@ define({
     }
 
     // ========== 5. Color palette ==========
-    const local = (zh, en) => chinese ? zh : en;
     const clampUnit = (value) => Math.min(1, Math.max(0, value));
 
     function hexToHsv(hex) {
@@ -331,7 +353,6 @@ define({
       popup.className = "cx-color-palette";
       popup.popover = "auto";
       popup.setAttribute("role", "group");
-      popup.setAttribute("aria-label", local("选色", "Color picker"));
       trigger.popoverTargetElement = popup;
       let hsv = [0, 0, 0];
       let drag;
@@ -359,12 +380,11 @@ define({
         preview(paint());
       }
 
-      function control(className, label, maximum, move, step) {
+      function control(className, maximum, move, step) {
         const element = document.createElement("div");
         element.className = className;
         element.tabIndex = 0;
         element.setAttribute("role", "slider");
-        element.setAttribute("aria-label", label);
         element.setAttribute("aria-valuemin", "0");
         element.setAttribute("aria-valuemax", String(maximum));
 
@@ -409,13 +429,19 @@ define({
         return element;
       }
 
-      const area = control("cx-color-palette__area", local("饱和度和亮度", "Saturation and brightness"), 100,
+      const area = control("cx-color-palette__area", 100,
         (saturation, y) => { hsv[1] = saturation; hsv[2] = 1 - y; },
         (x, y) => { hsv[1] = clampUnit(hsv[1] + x * .05); hsv[2] = clampUnit(hsv[2] + y * .05); });
-      const strip = control("cx-color-palette__hue", local("色相", "Hue"), 360,
+      const strip = control("cx-color-palette__hue", 360,
         (x) => { hsv[0] = x * 360; },
         (x, y) => { hsv[0] = Math.min(360, Math.max(0, hsv[0] + (x + y) * 5)); });
       popup.append(area, strip);
+      localize(() => {
+        popup.setAttribute("aria-label", local("选色", "Color picker"));
+        area.setAttribute("aria-label", local("饱和度和亮度", "Saturation and brightness"));
+        strip.setAttribute("aria-label", local("色相", "Hue"));
+        paint();
+      });
       popup.addEventListener("beforetoggle", (event) => { if (event.newState === "closed") cancel(event); });
 
       return {
@@ -429,15 +455,13 @@ define({
     }
 
     // ========== 6. Native Appearance settings ==========
-    function createAppearanceRow(key, name, description, control) {
+    function createSettingsRow(key, control) {
       const row = document.createElement("div");
       const labelArea = document.createElement("div");
       const labelText = document.createElement("div");
       const caption = document.createElement("label");
-      caption.textContent = name;
       const help = document.createElement("div");
       help.id = `cx-ui-${key}-description`;
-      help.textContent = description;
       const status = document.createElement("div");
       status.setAttribute("role", "status");
       labelText.append(caption, help, status);
@@ -460,16 +484,14 @@ define({
         return nativeControls;
       }
 
-      return { row, controls, status, help, matchRow };
+      return { row, controls, status, caption, help, matchRow };
     }
 
-    const language = chinese ? "zh-CN" : "en";
     const fields = panels.map(({ key, label, description }) => {
-      const name = label[language];
       const picker = document.createElement("button");
       picker.type = "button";
       picker.className = "cx-panel-colors__trigger";
-      const { row, controls, status, help, matchRow } = createAppearanceRow(key, name, description, picker);
+      const { row, controls, status, caption, help, matchRow } = createSettingsRow(key, picker);
       const swatch = document.createElement("span");
       swatch.className = "cx-panel-colors__swatch";
       swatch.setAttribute("aria-hidden", "true");
@@ -478,8 +500,6 @@ define({
       hex.type = "text";
       hex.maxLength = 7;
       hex.spellcheck = false;
-      if (key === "windowColor") hex.placeholder = local("默认", "Default");
-      hex.setAttribute("aria-label", local(`${name}的十六进制颜色`, `${name} hex color`));
       hex.setAttribute("aria-describedby", help.id);
       const colorField = document.createElement("div");
       colorField.className = "cx-panel-colors__field";
@@ -489,9 +509,23 @@ define({
       const reset = document.createElement("button");
       reset.type = "button";
       reset.className = "cx-panel-colors__reset";
-      reset.textContent = local("恢复默认", "Reset to default");
-      reset.setAttribute("aria-label", local(`恢复${name}的默认颜色`, `Reset ${name} color`));
       let saving = false;
+      let notice;
+
+      function showNotice(message) {
+        notice = message;
+        status.textContent = notice ? local(...notice) : "";
+      }
+
+      localize(() => {
+        caption.textContent = local(label["zh-CN"], label.en);
+        help.textContent = local(...description);
+        if (key === "windowColor") hex.placeholder = local("默认", "Default");
+        hex.setAttribute("aria-label", local(`${label["zh-CN"]}的十六进制颜色`, `${label.en} hex color`));
+        reset.textContent = local("恢复默认", "Reset to default");
+        reset.setAttribute("aria-label", local(`恢复${label["zh-CN"]}的默认颜色`, `Reset ${label.en} color`));
+        showNotice(notice);
+      });
 
       function showColor(color) {
         picker.value = hex.value = color;
@@ -511,12 +545,12 @@ define({
 
       async function updateColor(color) {
         saving = picker.disabled = hex.disabled = reset.disabled = true;
-        status.textContent = "";
+        showNotice();
         try {
           const values = await persist({ [panelColorKey(key)]: color });
           if (values && !api.signal.aborted) applyPanelColors(values);
         } catch {
-          status.textContent = local("颜色保存失败，请重试。", "Could not save the color. Try again.");
+          showNotice(["颜色保存失败，请重试。", "Could not save the color. Try again."]);
         } finally {
           saving = false;
           refresh();
@@ -529,7 +563,7 @@ define({
           updateColor(color);
         } else {
           refresh();
-          status.textContent = color ? "" : local("请输入六位十六进制颜色。", "Enter a six-digit hex color.");
+          showNotice(color ? undefined : ["请输入六位十六进制颜色。", "Enter a six-digit hex color."]);
         }
       });
       hex.addEventListener("keydown", (event) => {
@@ -555,10 +589,10 @@ define({
       if (values && !api.signal.aborted) applyPanelColors(values);
     }
 
-    const themeName = "island 毛玻璃";
+    const themeName = ["island 毛玻璃", "Island Frosted Glass"];
     const themeChoice = document.createElement("button");
     const themeDisplay = document.createElement("span");
-    themeDisplay.textContent = themeName;
+    localize(() => { themeDisplay.textContent = local(...themeName); });
     const customThemes = document.createElement("div");
     customThemes.setAttribute("role", "none");
     const themeGroup = document.createElement("button");
@@ -576,7 +610,7 @@ define({
     themePopup.setAttribute("aria-labelledby", themeGroup.id);
     themeGroup.className = "cx-theme-option cx-theme-group";
     for (const [button, role, label, adornment] of [
-      [themeGroup, "menuitem", local("自定义主题", "Custom themes"), "›"],
+      [themeGroup, "menuitem", ["自定义主题", "Custom themes"], "›"],
       [themeChoice, "menuitemradio", themeName, "✓"],
     ]) {
       button.type = "button";
@@ -588,7 +622,7 @@ define({
       badge.className = "cx-theme-badge";
       badge.textContent = "Aa";
       badge.setAttribute("aria-hidden", "true");
-      text.textContent = label;
+      localize(() => { text.textContent = local(...label); });
       trailing.className = "cx-theme-trailing";
       trailing.textContent = adornment;
       trailing.setAttribute("aria-hidden", "true");
@@ -600,6 +634,11 @@ define({
     let themeMenu;
     let nativeThemeLabel;
     let selectingTheme = false;
+    localize(() => {
+      if (themeStatus.textContent) {
+        themeStatus.textContent = local("主题保存失败，请重试。", "Could not save the theme. Try again.");
+      }
+    });
     const markedThemeMenus = new Set();
     const visibleMenuItems = (menu) => [...menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')]
       .filter((item) => item.closest('[role="menu"]') === menu && item !== themeGroup &&
@@ -754,6 +793,8 @@ define({
       }
     }
 
+    void installCliInstructions(api, language);
+
     applyPanelColors(settings);
     const refreshWindow = () => applyPanelColors(panelSettings);
     function refreshFrostedColors() {
@@ -775,7 +816,209 @@ define({
       attributes: true,
       attributeFilter: ["data-settings-search-entry"],
     });
-    mutations.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    mutations.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "lang"] });
     sync();
   },
 });
+
+async function installCliInstructions(api, language) {
+  const entry = [...document.querySelectorAll('script[type="module"][src]')].at(-1);
+  if (!entry || new URL(entry.src).protocol !== window.location.protocol) return;
+
+  try {
+    const { __webpack_require__: runtime } = await import(entry.src);
+    const modules = Object.values(runtime?.c ?? {}).map(({ exports }) => exports);
+    const react = modules.find((module) => module?.createElement && module?.useContext && module?.useSyncExternalStore);
+    const jsx = modules.find((module) => module?.jsxs && Object.getOwnPropertyDescriptor(module, "jsx")?.writable);
+    if (react && jsx && !api.signal.aborted) bindCliInstructions(api, language, react, jsx);
+  } catch (error) {
+    console.warn("Island could not connect to the native instructions editor", error);
+  }
+}
+
+function bindCliInstructions(api, language, react, jsx) {
+  const { createElement: h, createContext, Fragment, useContext, useEffect, useRef, useState, useSyncExternalStore } = react;
+  const context = createContext(null);
+  const inspected = new WeakMap();
+  const wrappers = new WeakMap();
+  const messages = {
+    conflict: ["文件已在别处修改。请保留草稿，重新打开编辑器。", "The file changed elsewhere. Keep your draft and reopen the editor."],
+    codexMissing: ["此主机没有 Codex 的全局 AGENTS.md。", "No global Codex AGENTS.md on this host."],
+    codexEmpty: ["Codex 的全局 AGENTS.md 是空的。", "The global Codex AGENTS.md is empty."],
+    invalidSyncBlock: ["同步标记不完整，请检查指令文件。", "Check the Island sync markers in the instructions files."],
+    hostChanged: ["主机连接已变更，请重新打开编辑器。", "The host connection changed. Reopen the editor."],
+    alreadyShared: ["已共用同一个指令文件。", "Already sharing the same file."],
+    synced: ["已同步。", "Synced."],
+    failed: ["无法完成指令文件操作，请重试。", "Could not complete the instructions file operation. Try again."],
+  };
+
+  async function installedClis(hostId, manager) {
+    const cached = window.__codexhostRendererBindingProbeV1?.installedHarnesses?.(hostId) ?? inspected.get(manager);
+    if (cached != null) return cached;
+
+    const { plugins } = await manager.sendRequest("codexhost/harness/plugins/list", {});
+    const results = await Promise.allSettled(plugins
+      .filter(({ id, kind }) => id !== "codex" && kind !== "usage")
+      .map(async ({ id, name }) => {
+        const { status } = await manager.sendRequest("codexhost/harness/inspect", {
+          harnessId: id, purpose: "availability",
+        });
+        if (!status) throw new Error("CodexHost did not report CLI availability");
+        return status === "notInstalled" ? null : { id, name };
+      }));
+    const failed = results.filter(({ status }) => status === "rejected");
+    if (failed.length && failed.length === results.length) throw failed[0].reason;
+    const installed = results.flatMap((result) => result.status === "fulfilled" && result.value ? [result.value] : []);
+    if (!failed.length) inspected.set(manager, installed);
+    return installed;
+  }
+
+  function Editor({ native, props }) {
+    const { hostId } = props;
+    const chinese = useSyncExternalStore(language.subscribe, language.getSnapshot);
+    const label = (zh, en) => chinese ? zh : en;
+    const route = () => window.__codexhostHostRoutingV1?.forHost(hostId)?.manager;
+    const manager = route();
+    const [options, setOptions] = useState(null);
+    const [selected, setSelected] = useState("codex");
+    const [file, setFile] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [status, setStatus] = useState(null);
+    const mounted = useRef(false);
+    const pending = useRef(false);
+    const thirdParty = selected !== "codex";
+    const isOpen = () => mounted.current && !api.signal.aborted;
+
+    function showError(error) {
+      const detail = error?.message ?? String(error);
+      setStatus(Object.hasOwn(messages, detail) ? { message: detail } : { message: "failed", detail });
+    }
+
+    async function invoke(method, params) {
+      if (hostId === "local") return api.backend.invoke(method, params);
+      const { result } = await manager.sendRequest("codexhost/extensions/backend/invoke", {
+        id: "codexhost-chat-width", method, params,
+      });
+      return result;
+    }
+
+    useEffect(() => {
+      mounted.current = true;
+      let active = true;
+      const isCurrent = () => active && isOpen() && manager === route();
+      if (manager && !api.signal.aborted) void Promise.all([
+        installedClis(hostId, manager), invoke("instructions.profiles"),
+      ]).then(([installed, profiles]) => {
+        if (!isCurrent()) return;
+        const clis = installed.filter(({ id }) => id !== "codex")
+          .map((cli) => ({ ...cli, editable: profiles.includes(cli.id) }));
+        setOptions({ manager, clis });
+      }).catch((error) => {
+        if (isCurrent()) showError(error);
+      });
+      return () => { active = false; mounted.current = false; };
+    }, [hostId, manager]);
+
+    function select(cli) {
+      if (pending.current || cli === selected) return;
+      setSelected(cli);
+      if (cli === "codex") setStatus(null);
+      else void run("read", { cli });
+    }
+
+    async function run(method, { cli = selected, text, onSuccess, onError } = {}) {
+      const reading = method === "read";
+      if (pending.current || !isOpen() || (!reading && !file)) return;
+      pending.current = true;
+      setBusy(true);
+      setStatus(null);
+      if (reading) setFile(null);
+
+      function checkHost() {
+        if (!options || options.manager !== route()) {
+          throw new Error("hostChanged");
+        }
+      }
+      try {
+        checkHost();
+        const params = { cli };
+        if (!reading) params.revision = file.revision;
+        if (method === "save") params.text = text;
+        const result = await invoke(`instructions.${method}`, params);
+        if (!isOpen()) return;
+        checkHost();
+        const problem = Object.keys(messages).find((key) => result[key]);
+        if (problem) throw new Error(problem);
+        if (!result.alreadyShared) setFile(result);
+        if (method === "sync") setStatus({ message: result.alreadyShared ? "alreadyShared" : "synced" });
+        onSuccess?.();
+      } catch (error) {
+        if (isOpen()) {
+          showError(error);
+          onError?.(error);
+        }
+      } finally {
+        pending.current = false;
+        if (isOpen()) setBusy(false);
+      }
+    }
+
+    const clis = options?.manager === manager ? options?.clis : undefined;
+    const statusText = status ? label(...messages[status.message]) : "";
+    const toolbar = (source, dirty) => h(Fragment, null,
+      statusText && h("span", { className: "island-instructions-status", role: "status", title: status.detail ?? statusText }, statusText),
+      thirdParty && h(source.type, {
+        type: "button", disabled: busy || dirty || !file, onClick: () => void run("sync"),
+      }, label("同步", "Sync")),
+      h("select", {
+        className: "island-instructions-select",
+        "aria-label": label("指令文件", "Instructions file"),
+        value: selected,
+        disabled: busy || dirty || !clis?.some(({ editable }) => editable),
+        onChange: (event) => select(event.target.value),
+      }, h("option", { value: "codex" }, "Codex"), clis?.map(({ id, name, editable }) =>
+        h("option", { key: id, value: id, disabled: !editable }, name))),
+      source,
+    );
+    const nativeProps = thirdParty ? {
+      contents: file?.text,
+      hasOverride: false,
+      hasError: !file && Boolean(status),
+      isSaving: busy && Boolean(file),
+      maxBytes: 128 * 1024,
+      refetch: () => void run("read"),
+      onSave: (text, callbacks) => void run("save", { text, ...callbacks }),
+    } : null;
+    return h(context.Provider, { value: toolbar }, h(native, { ...props, ...nativeProps, isFetching: false, key: selected }));
+  }
+
+  function Document({ native, props }) {
+    const toolbar = useContext(context);
+    return h(native, toolbar ? { ...props, toolbarActions: toolbar(props.toolbarActions, props.dirty) } : props);
+  }
+
+  // Extend only the native AGENTS.md editor and its own document toolbar.
+  const original = jsx.jsx;
+  function withCliInstructions(type, props, ...rest) {
+    let component;
+    if (typeof type === "function" && typeof props?.onClose === "function" && !api.signal.aborted) {
+      if (props.kind === "agents-md" && typeof props.onSave === "function" &&
+          (props.hostId === "local" || props.hostId?.startsWith("remote-ssh"))) {
+        component = Editor;
+      } else if (props.layout === "document" && props.title?.props?.id === "settings.personalization.agents.fileTitle" &&
+          typeof props.dirty === "boolean" && props.toolbarActions?.type) {
+        component = Document;
+      }
+      if (component && !wrappers.has(type)) {
+        const supported = component !== Editor || type.toString().includes("markdownFileEditor.mode.viewSource");
+        wrappers.set(type, supported ? ({ props }) => h(component, { native: type, props }) : null);
+      }
+    }
+    const wrapper = component && wrappers.get(type);
+    return original.call(this, wrapper ?? type, wrapper ? { props } : props, ...rest);
+  }
+  jsx.jsx = withCliInstructions;
+  api.track(() => {
+    if (jsx.jsx === withCliInstructions) jsx.jsx = original;
+  });
+}

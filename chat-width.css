@@ -208,6 +208,7 @@ html[data-cx-codexhost-chat-width-macos] {
   --cx-macos-input: light-dark(#ffffff, #3d3d3d);
   --cx-macos-selection: light-dark(#d6d6d6, #474747);
   --cx-macos-inset: clamp(3px, .33vw, 6px);
+  --cx-macos-inline-inset: 4px;
   --cx-macos-panel-shadow: 0 3px 8px #0004;
   --cx-macos-input-shadow: 0 9px 24px light-dark(#0003, #000a);
   --cx-macos-panel-alpha: 86%;
@@ -270,7 +271,8 @@ html[data-cx-codexhost-chat-width-macos] {
       content: "";
       position: absolute;
       z-index: -1;
-      inset: 0 calc(var(--cx-macos-inset) / 2);
+      inset-block: 0;
+      inset-inline: calc(var(--cx-macos-inset) / 2) var(--cx-macos-inline-inset);
       border-radius: 12px;
       background-color: var(--cx-macos-toolbar-fill);
       box-shadow: var(--cx-macos-panel-shadow);
@@ -283,7 +285,7 @@ html[data-cx-codexhost-chat-width-macos] {
   & [data-app-shell-surface-backing],
   & [data-app-shell-main-surface]:has([data-app-shell-main-content-layout], [data-app-shell-tabs]) {
     background-color: transparent;
-    border-inline-start-color: transparent;
+    border-inline-start-width: 0;
   }
 
   & [data-app-shell-frame][data-app-shell-page-surface="true"] [data-app-shell-surface-backing]::after {
@@ -291,10 +293,11 @@ html[data-cx-codexhost-chat-width-macos] {
   }
 
   & [data-app-shell-titlebar]::after,
-  & [data-app-shell-titlebar] > [aria-hidden="true"].border-b-hairline {
-    border-bottom-color: transparent;
+  & [data-app-shell-titlebar] > [aria-hidden="true"]:is(.border-b-hairline, .border-t-hairline) {
+    border-block-color: transparent;
   }
 
+  & [data-sidebar-navigation-root]::before,
   & [data-app-shell-titlebar-divider] {
     background-color: transparent;
   }
@@ -304,7 +307,7 @@ html[data-cx-codexhost-chat-width-macos] {
   }
 
   & [data-app-shell-focus-area] .border-l:has([data-app-shell-tabs]) {
-    border-inline-start-color: transparent;
+    border-inline-start-width: 0;
   }
 
   & :is(
@@ -312,7 +315,7 @@ html[data-cx-codexhost-chat-width-macos] {
     [data-app-shell-main-content-layout],
     [data-app-shell-tabs]
   ) {
-    margin: var(--cx-macos-inset);
+    margin: var(--cx-macos-inset) var(--cx-macos-inline-inset);
     border-radius: 14px;
     box-shadow: var(--cx-macos-panel-shadow);
   }
@@ -434,4 +437,29 @@ html[data-cx-codexhost-chat-width-macos] {
     --color-surface: var(--cx-macos-settings-surface);
     background-color: var(--cx-macos-settings-surface);
   }
+}
+
+.island-instructions-select {
+  -webkit-app-region: no-drag;
+  appearance: auto;
+  block-size: var(--viewer-control-height, calc(var(--spacing, 4px) * 9));
+  border: 0;
+  border-radius: var(--radius-full, 9999px);
+  padding-inline: calc(var(--spacing, 4px) * 3);
+  background: var(--color-background-viewer-control, var(--color-surface));
+  box-shadow: var(--shadow-viewer-surface, none);
+  color: var(--color-text, inherit);
+  font-size: var(--text-sm, 12px);
+}
+
+.island-instructions-select:disabled {
+  color: var(--color-text-disabled, inherit);
+}
+
+.island-instructions-status {
+  max-inline-size: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary, inherit);
 }
