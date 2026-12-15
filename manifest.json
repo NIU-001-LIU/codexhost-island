@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "codexhost-chat-width",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "name": { "en": "Island for Codex", "zh-CN": "Island · Codex 界面优化" },
   "description": {
     "en": "Floating panels, custom colors, and adjustable chat width. In Codex Settings → Personalization, use the menu next to Codex memory to choose your computer or a connected SSH host. Open AGENTS.md under Custom instructions to edit or sync global CLI instructions on that machine.",

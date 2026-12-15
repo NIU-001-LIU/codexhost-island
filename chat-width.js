@@ -1,3 +1,39 @@
+function element(tag, properties, ...children) {
+  const node = Object.assign(document.createElement(tag), properties);
+  node.append(...children);
+  return node;
+}
+
+function pointerDrag() {
+  let pointer;
+  function finish(callback, event) {
+    const current = pointer;
+    pointer = undefined;
+    current?.[callback](event);
+  }
+  return {
+    get active() { return pointer !== undefined; },
+    cancel: () => finish("cancel"),
+    bind(node, start) {
+      node.addEventListener("pointerdown", (event) => {
+        if (pointer || event.button !== 0) return;
+        const handlers = start(event);
+        if (!handlers) return;
+        node.setPointerCapture(event.pointerId);
+        pointer = { id: event.pointerId, ...handlers };
+        handlers.begin(event);
+      });
+      for (const [eventName, action] of [
+        ["pointermove", "move"], ["pointerup", "end"], ["lostpointercapture", "cancel"],
+      ]) node.addEventListener(eventName, (event) => {
+        if (pointer?.id !== event.pointerId) return;
+        if (action === "move") pointer.move(event);
+        else finish(action, event);
+      });
+    },
+  };
+}
+
 define({
   async activate(api) {
     // ========== 1. Shared layout and saved width ==========
@@ -25,13 +61,13 @@ define({
     let timeline;
     let backdrop;
     let surface;
-    let drag;
     let frame;
     let save = Promise.resolve();
 
     const sheet = new CSSStyleSheet();
-    sheet.replaceSync("[data-cx-codexhost-chat-width-timeline] {}");
-    const layout = sheet.cssRules[0].style;
+    const marker = (name) => `[data-cx-codexhost-chat-width-${name}]`;
+    const cssRule = (selector) => sheet.cssRules[sheet.insertRule(`${selector} {}`, sheet.cssRules.length)].style;
+    const layout = cssRule(marker("timeline"));
     const maxWidth = () => Math.max(minWidth, timeline.clientWidth - 32);
     const clamp = (value) => Math.min(maxWidth(), Math.max(minWidth, Math.round(value)));
 
@@ -51,7 +87,7 @@ define({
         handle.style.top = `${track.top - pane.top - surface.clientTop}px`;
         handle.style.height = `${track.height}px`;
         handle.hidden = maximum === minWidth;
-        handle.toggleAttribute("data-dragging", Boolean(drag));
+        handle.toggleAttribute("data-dragging", widthDrag.active);
         handle.setAttribute("aria-valuemax", String(maximum));
         handle.setAttribute("aria-valuenow", String(current));
       }
@@ -68,6 +104,7 @@ define({
     }
 
     // ========== 2. Drag handles ==========
+    const widthDrag = pointerDrag();
     function positionLines(event) {
       const y = event.clientY - event.currentTarget.getBoundingClientRect().top;
       for (const handle of handles) handle.style.setProperty("--cx-chat-width-pointer-y", `${y}px`);
@@ -75,74 +112,97 @@ define({
 
     const handles = ["left", "right"].map((edge) => {
       const direction = edge === "left" ? -1 : 1;
-      const handle = document.createElement("button");
-      handle.type = "button";
-      handle.className = "cx-chat-width-handle";
-      handle.setAttribute("role", "separator");
+      const handle = element("button", { type: "button", className: "cx-chat-width-handle",
+        role: "separator", ariaOrientation: "vertical", ariaValueMin: String(minWidth) });
+      handle.dataset.edge = edge;
       localize(() => {
         handle.title = local("拖动调整对话宽度，双击恢复默认", "Drag to resize, double-click to reset");
-        handle.setAttribute("aria-label", local("调整对话宽度", "Resize conversation"));
+        handle.ariaLabel = local("调整对话宽度", "Resize conversation");
       });
-      handle.setAttribute("aria-orientation", "vertical");
-      handle.setAttribute("aria-valuemin", String(minWidth));
 
       handle.addEventListener("pointerenter", positionLines);
-      handle.addEventListener("pointerdown", (event) => {
-        if (event.button !== 0 || drag) return;
+      handle.addEventListener("pointermove", positionLines);
+      widthDrag.bind(handle, (event) => {
+        if (!backdrop) return;
         event.preventDefault();
         handle.focus({ preventScroll: true });
-        handle.setPointerCapture(event.pointerId);
         positionLines(event);
-        drag = { id: event.pointerId, x: event.clientX, start: backdrop.offsetWidth, previous: width };
-        update();
+        const { clientX } = event;
+        const start = backdrop.offsetWidth;
+        const previous = width;
+        return {
+          begin: update,
+          move(next) {
+            if (next.clientX === clientX && width === previous) return;
+            width = clamp(start + (next.clientX - clientX) * direction * 2);
+            update();
+          },
+          end() {
+            if (width !== previous) persist({ width });
+            update();
+          },
+          cancel() {
+            width = previous;
+            update();
+          },
+        };
       });
-      handle.addEventListener("pointermove", (event) => {
-        positionLines(event);
-        if (drag?.id !== event.pointerId || event.clientX === drag.x && width === drag.previous) return;
-        width = clamp(drag.start + (event.clientX - drag.x) * direction * 2);
-        update();
-      });
-      handle.addEventListener("pointerup", (event) => {
-        if (drag?.id !== event.pointerId) return;
-        if (width !== drag.previous) persist({ width });
-        drag = undefined;
-        update();
-      });
-      handle.addEventListener("lostpointercapture", (event) => {
-        if (drag?.id !== event.pointerId) return;
-        width = drag.previous;
-        drag = undefined;
-        update();
-      });
-      handle.addEventListener("dblclick", () => {
-        width = null;
+      const setWidth = (value) => {
+        width = value;
         update();
         persist({ width });
-      });
+      };
+      handle.addEventListener("dblclick", () => setWidth(null));
       handle.addEventListener("keydown", (event) => {
         if (!["ArrowLeft", "ArrowRight", "Home"].includes(event.key)) return;
         event.preventDefault();
         const delta = event.key === "ArrowLeft" ? -32 : 32;
-        width = event.key === "Home" ? null : clamp(backdrop.offsetWidth + delta * direction);
-        update();
-        persist({ width });
+        setWidth(event.key === "Home" ? null : clamp(backdrop.offsetWidth + delta * direction));
       });
       return handle;
     });
 
     // ========== 3. Follow the active view ==========
+
+    const clockSelector = '[data-codexhost-composer-indicators="true"]';
+    const clockWidths = ["scrollWidth", "clientWidth"].map((name) => [
+      name, Object.getOwnPropertyDescriptor(Element.prototype, name)?.get,
+    ]);
+    const guardedClocks = new Map();
+
+    function syncClockMeasurements() {
+      for (const [clock, restore] of guardedClocks) {
+        if (clock.isConnected && clock.matches(clockSelector)) continue;
+        restore();
+        guardedClocks.delete(clock);
+      }
+      for (const clock of document.querySelectorAll(clockSelector)) {
+        if (guardedClocks.has(clock) || !Object.isExtensible(clock) ||
+            clockWidths.some(([name, read]) => !read || Object.hasOwn(clock, name))) continue;
+        // CodexHost reads both dimensions even when the countdown is hidden.
+        const guards = clockWidths.map(([name, read]) => [name, function () {
+          return this.hidden && this.style.display === "none" ? 0 : read.call(this);
+        }]);
+        Object.defineProperties(clock, Object.fromEntries(guards.map(([name, get]) => [name, { configurable: true, get }])));
+        guardedClocks.set(clock, () => {
+          for (const [name, get] of guards) {
+            if (Object.getOwnPropertyDescriptor(clock, name)?.get === get) delete clock[name];
+          }
+        });
+      }
+    }
+
     function sync() {
       frame = undefined;
-      const next = [...document.querySelectorAll("[data-thread-composer-backdrop]")].find((node) =>
-        node.offsetWidth && node.closest("[data-app-shell-main-surface]") &&
+      syncClockMeasurements();
+      const main = findVisible("[data-app-shell-active-page] [data-app-shell-main-surface]");
+      const next = [...(main ?? document).querySelectorAll("[data-thread-composer-backdrop]")].find((node) =>
+        onScreen(node) && node.closest("[data-app-shell-main-surface]") &&
         node.closest("[data-app-action-timeline-scroll]"));
       const nextSurface = next?.closest("[data-app-shell-main-surface]");
       if (next !== backdrop || (nextSurface && !nextSurface.contains(handles[0]))) {
         const nextTimeline = next?.closest("[data-app-action-timeline-scroll]");
-        if (drag && nextTimeline !== timeline) {
-          width = drag.previous;
-          drag = undefined;
-        }
+        if (next !== backdrop || nextTimeline !== timeline) widthDrag.cancel();
         if (nextTimeline !== timeline) {
           if (timeline) api.dom.unmark(timeline, "timeline");
           timeline = nextTimeline;
@@ -161,8 +221,9 @@ define({
           if (!surface) handle.remove();
         }
       }
+      syncPanels(main ?? surface);
+      syncHeaderAlignment();
       update();
-
       syncAppearance();
     }
 
@@ -178,9 +239,7 @@ define({
         chinese = nextChinese;
         for (const update of languageListeners) update();
       }
-      if (appearanceMode === "macos" && changes.some((change) => change.attributeName === "data-theme")) {
-        refreshFrostedColors();
-      }
+      if (appearanceMode && changes.some(({ attributeName }) => attributeName === "data-theme")) refreshColors();
       schedule();
     });
     api.track(() => {
@@ -188,43 +247,118 @@ define({
       resize.disconnect();
       mutations.disconnect();
       languageListeners.clear();
+      for (const restore of guardedClocks.values()) restore();
+      guardedClocks.clear();
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter((entry) => entry !== sheet);
     });
     // ========== 4. Independent window and panel colors ==========
+    const panelNames = {
+      windowColor: "window-panel",
+      sidebarColor: "sidebar-panel",
+      conversationColor: "conversation-panel",
+      rightPanelColor: "right-panel",
+    };
+    const panelNodes = new Map();
+    const onScreen = (node) => node.offsetWidth > 0 && !node.closest('[hidden], [inert], [aria-hidden="true"]');
+    const findVisible = (selector, root = document) => Array.from(root.querySelectorAll(selector)).find(onScreen);
+
+    function markPanel(name, node) {
+      const previous = panelNodes.get(name);
+      if (previous === node) return;
+      if (previous) api.dom.unmark(previous, name);
+      if (node) {
+        api.dom.mark(node, name);
+        panelNodes.set(name, node);
+      } else panelNodes.delete(name);
+    }
+
+    function syncPanels(main) {
+      const windowPanel = findVisible("[data-app-shell-frame]");
+      if (!windowPanel) {
+        for (const name of panelNodes.keys()) markPanel(name);
+        return;
+      }
+      const sidebar = findVisible("[data-sidebar-navigation-root]", windowPanel);
+      const surface = main && windowPanel.contains(main) ? main : undefined;
+      const legacyRoot = surface?.closest("[data-app-shell-active-page]") ?? windowPanel;
+      const conversation = (surface && (findVisible("[data-app-shell-main-content-layout]", surface) ??
+        findVisible("[data-app-shell-main-pane]", surface))) ?? findVisible("[data-app-shell-main-content-layout]", legacyRoot);
+      markPanel(panelNames.windowColor, windowPanel);
+      markPanel(panelNames.sidebarColor, sidebar &&
+        (findVisible("[data-slate-sidebar-content]", sidebar) ?? sidebar.closest("[data-app-shell-left-panel-appearance]") ?? undefined));
+      markPanel(panelNames.conversationColor, conversation);
+      markPanel(panelNames.rightPanelColor, findVisible("[data-app-shell-tabs]", windowPanel));
+      markPanel("navigation-rail", findVisible(
+        `[data-app-navigation-rail],
+         [data-app-shell-workspace-row] > :is(nav, [role="navigation"]):has(+ [data-app-shell-workspace])`,
+        windowPanel,
+      ));
+      markPanel("plugin-catalog", conversation?.querySelector("#plugins-store-page-search") ? conversation : undefined);
+    }
+
+    // ========== 5. Header alignment ==========
+    const headerLayout = cssRule(`html${marker("macos")}`);
+
+    function syncHeaderAlignment() {
+      const frame = panelNodes.get(panelNames.windowColor);
+      const conversation = panelNodes.get(panelNames.conversationColor);
+      const toolbar = appearanceMode === "macos" && frame && conversation
+        ? findVisible("[data-app-shell-main-titlebar] [data-app-shell-header-toolbar]", frame)
+        : undefined;
+      const toggle = toolbar && findVisible(
+        '[data-app-shell-titlebar] button[data-app-shell-workspace-layout-toggle="main"]', frame);
+      markPanel("title-toolbar", toolbar);
+      markPanel("right-toggle", toggle);
+      if (!toolbar) {
+        if (headerLayout.length) headerLayout.cssText = "";
+        return;
+      }
+      const header = toolbar.getBoundingClientRect();
+      const chat = conversation.getBoundingClientRect();
+      const rtl = getComputedStyle(toolbar).direction === "rtl";
+      const rightPanel = panelNodes.get(panelNames.rightPanelColor);
+      let { left, right } = chat;
+      let shift = 0;
+
+      if (toggle) {
+        const button = toggle.getBoundingClientRect();
+        const currentShift = parseFloat(getComputedStyle(toggle).translate) || 0;
+        const expanded = toggle.getAttribute("aria-pressed") === "true";
+        const target = expanded && rightPanel ? rightPanel.getBoundingClientRect() : chat;
+        shift = rtl ? target.left - button.left + currentShift : target.right - button.right + currentShift;
+        const gap = parseFloat(getComputedStyle(conversation).marginInlineEnd) || 0;
+        if (!expanded) {
+          // The separate toggle and the title island share the conversation's outer edges.
+          if (rtl) left = Math.min(right, button.right + shift - currentShift + gap);
+          else right = Math.max(left, button.left + shift - currentShift - gap);
+        }
+      }
+
+      const leftInset = left - header.left;
+      const rightInset = header.right - right;
+      for (const [property, offset] of [
+        ["--cx-island-header-start", rtl ? rightInset : leftInset],
+        ["--cx-island-header-end", rtl ? leftInset : rightInset],
+        ["--cx-island-toggle-shift", shift],
+      ]) {
+        const value = `${offset.toFixed(2)}px`;
+        if (headerLayout.getPropertyValue(property) !== value) headerLayout.setProperty(property, value);
+      }
+    }
+
     const panels = [
-      {
-        key: "windowColor",
-        label: { en: "Window background", "zh-CN": "窗口底色" },
-        description: ["设置菜单栏和最左侧导航栏后方的颜色", "Set the background behind the menu bar and navigation rail"],
-        selector: "[data-app-shell-frame]",
-      },
-      {
-        key: "sidebarColor",
-        label: { en: "Conversation list", "zh-CN": "左侧会话栏" },
-        description: ["设置会话和项目列表的背景色", "Set the background behind conversations and projects"],
-        selector: "[data-sidebar-navigation-root] [data-slate-sidebar-content]",
-      },
-      {
-        key: "conversationColor",
-        label: { en: "Conversation", "zh-CN": "中间对话区" },
-        description: ["设置消息和输入框周围的背景色", "Set the background around messages and the composer"],
-        selector: "[data-app-shell-main-content-layout]",
-      },
-      {
-        key: "rightPanelColor",
-        label: { en: "Right panel", "zh-CN": "右侧面板" },
-        description: ["设置右侧标签页区域的背景色", "Set the background of the tabs on the right"],
-        selector: "[data-app-shell-tabs]",
-      },
-    ].map((panel) => {
-      const index = sheet.insertRule(`${panel.selector} {}`, sheet.cssRules.length);
-      return { ...panel, style: sheet.cssRules[index].style };
-    });
-    const windowNavigation = sheet.insertRule(`
-      [data-app-shell-frame] > :has(> [role="menubar"]),
-      [data-app-shell-frame] [data-app-navigation-rail] {}
-    `, sheet.cssRules.length);
-    const windowNavigationStyle = sheet.cssRules[windowNavigation].style;
+      ["windowColor", ["窗口底色", "Window background"],
+        ["设置菜单栏和最左侧导航栏后方的颜色", "Set the background behind the menu bar and navigation rail"]],
+      ["sidebarColor", ["左侧会话栏", "Conversation list"],
+        ["设置会话和项目列表的背景色", "Set the background behind conversations and projects"]],
+      ["conversationColor", ["中间对话区", "Conversation"],
+        ["设置消息和输入框周围的背景色", "Set the background around messages and the composer"]],
+      ["rightPanelColor", ["右侧面板", "Right panel"],
+        ["设置右侧标签页区域的背景色", "Set the background of the tabs on the right"]],
+    ].map(([key, label, description]) => ({ key, label, description, style: cssRule(marker(panelNames[key])) }));
+    const windowStyle = panels[0].style;
+    const windowNavigationStyle = cssRule(
+      `${marker("window-panel")} > :has(> [role="menubar"]), ${marker("navigation-rail")}`);
     const systemTheme = matchMedia("(prefers-color-scheme: dark)");
     const titlebar = navigator.windowControlsOverlay;
     const normalizeColor = (value) => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value)
@@ -276,6 +410,7 @@ define({
         if (appearanceMode) api.dom.unmark(document.documentElement, appearanceMode);
         appearanceMode = mode;
         if (mode) api.dom.mark(document.documentElement, mode);
+        schedule();
       }
       themeChoice.setAttribute("aria-checked", String(mode === "macos"));
       const windowColor = panelColor(values, "windowColor");
@@ -290,39 +425,31 @@ define({
       }
       const navigationColor = keepControlBackdrop || mode ? "transparent" : windowColor;
       windowNavigationStyle.cssText = windowColor ? `background-color: ${navigationColor}; ${readableText(windowFill)}` : "";
-      for (const { key, style } of panels) {
+      // The native caption buttons keep their system-colored symbols.
+      const gradient = `linear-gradient(${windowFill}, ${windowFill})`;
+      windowStyle.cssText = keepControlBackdrop ? `
+        background-color: transparent;
+        ${mode ? "--cx-island-frame-image" : "background-image"}: ${gradient}, ${gradient};
+        background-repeat: no-repeat;
+        background-position: env(titlebar-area-x, 0px) top, left bottom;
+        background-size: env(titlebar-area-width, 100%) env(titlebar-area-height, 0px),
+          100% calc(100% - env(titlebar-area-height, 0px));
+      ` : windowFill ? `background-color: ${windowFill};` : "";
+      for (const { key, style } of panels.slice(1)) {
         const color = panelColor(values, key);
-        if (key !== "windowColor") {
-          const readableColor = mode ? `var(--cx-macos-material, ${color})` : color;
-          const fill = mode ? `--cx-macos-${key}: ${color};` : `
-            background-color: ${color};
-            --app-shell-panel-background: ${color};
-          `;
-          style.cssText = color ? `
-            ${fill}
-            --color-surface: ${color};
-            ${readableText(readableColor)}
-          ` : "";
-          continue;
-        }
-        // The native caption buttons keep their system-colored symbols.
-        if (keepControlBackdrop) {
-          const fill = `linear-gradient(${windowFill}, ${windowFill})`;
-          style.cssText = `
-            background-color: transparent;
-            ${mode ? "--cx-island-frame-image" : "background-image"}: ${fill}, ${fill};
-            background-repeat: no-repeat;
-            background-position: env(titlebar-area-x, 0px) top, left bottom;
-            background-size: env(titlebar-area-width, 100%) env(titlebar-area-height, 0px),
-              100% calc(100% - env(titlebar-area-height, 0px));
-          `;
-          continue;
-        }
-        style.cssText = windowFill ? `background-color: ${windowFill};` : "";
+        const fill = mode ? `--cx-macos-${key}: ${color};` : `
+          background-color: ${color};
+          --app-shell-panel-background: ${color};
+        `;
+        style.cssText = color ? `
+          ${fill}
+          --color-surface: ${color};
+          ${readableText(mode ? `var(--cx-macos-material, ${color})` : color)}
+        ` : "";
       }
     }
 
-    // ========== 5. Color palette ==========
+    // ========== 6. Color palette ==========
     const clampUnit = (value) => Math.min(1, Math.max(0, value));
 
     function hexToHsv(hex) {
@@ -349,13 +476,10 @@ define({
     }
 
     function createPalette(trigger, preview, commit) {
-      const popup = document.createElement("div");
-      popup.className = "cx-color-palette";
-      popup.popover = "auto";
-      popup.setAttribute("role", "group");
+      const popup = element("div", { className: "cx-color-palette", popover: "auto", role: "group" });
       trigger.popoverTargetElement = popup;
       let hsv = [0, 0, 0];
-      let drag;
+      const drag = pointerDrag();
 
       function paint() {
         const [hue, saturation, value] = hsv;
@@ -367,66 +491,48 @@ define({
         popup.style.setProperty("--cx-palette-hue-x", `${hue / 3.6}%`);
         const level = Math.round(saturation * 100);
         const light = Math.round(value * 100);
-        area.setAttribute("aria-valuenow", String(level));
-        area.setAttribute("aria-valuetext", local(`饱和度 ${level}%，亮度 ${light}%`, `Saturation ${level}%, brightness ${light}%`));
-        strip.setAttribute("aria-valuenow", String(Math.round(hue)));
+        area.ariaValueNow = String(level);
+        area.ariaValueText = local(`饱和度 ${level}%，亮度 ${light}%`, `Saturation ${level}%, brightness ${light}%`);
+        strip.ariaValueNow = String(Math.round(hue));
         return color;
       }
 
-      function cancel(event) {
-        if (!drag || (event.pointerId !== undefined && drag.id !== event.pointerId)) return;
-        hsv = drag.previous;
-        drag = undefined;
-        preview(paint());
+      function apply(previous) {
+        const color = paint();
+        preview(color);
+        if (previous !== color) commit(color);
       }
 
       function control(className, maximum, move, step) {
-        const element = document.createElement("div");
-        element.className = className;
-        element.tabIndex = 0;
-        element.setAttribute("role", "slider");
-        element.setAttribute("aria-valuemin", "0");
-        element.setAttribute("aria-valuemax", String(maximum));
-
-        function track(event) {
-          const rect = element.getBoundingClientRect();
+        const slider = element("div", { className, tabIndex: 0, role: "slider",
+          ariaValueMin: "0", ariaValueMax: String(maximum) });
+        function point(event) {
+          const rect = slider.getBoundingClientRect();
           const x = clampUnit((event.clientX - rect.left) / rect.width);
-          const y = clampUnit((event.clientY - rect.top) / element.clientHeight);
+          const y = clampUnit((event.clientY - rect.top) / slider.clientHeight);
           move(x, y);
-          const color = paint();
-          preview(color);
-          return color;
         }
-
-        element.addEventListener("pointerdown", (event) => {
-          if (event.button !== 0 || trigger.disabled || drag) return;
-          drag = { id: event.pointerId, previous: [...hsv] };
-          element.setPointerCapture(event.pointerId);
-          track(event);
+        const track = (event) => { point(event); preview(paint()); };
+        drag.bind(slider, () => {
+          if (trigger.disabled) return;
+          const previous = [...hsv];
+          return {
+            begin: track,
+            move: track,
+            end(event) { point(event); apply(hsvToHex(previous)); },
+            cancel() { hsv = previous; preview(paint()); },
+          };
         });
-        element.addEventListener("pointermove", (event) => {
-          if (drag?.id === event.pointerId) track(event);
-        });
-        element.addEventListener("pointerup", (event) => {
-          if (drag?.id !== event.pointerId) return;
-          const color = track(event);
-          const previous = hsvToHex(drag.previous);
-          drag = undefined;
-          if (previous !== color) commit(color);
-        });
-        element.addEventListener("lostpointercapture", cancel);
-        element.addEventListener("keydown", (event) => {
+        slider.addEventListener("keydown", (event) => {
           const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[event.key];
-          if (!direction || trigger.disabled || drag) return;
+          if (!direction || trigger.disabled || drag.active) return;
           event.preventDefault();
           event.stopPropagation();
           const previous = hsvToHex(hsv);
           step(...direction);
-          const color = paint();
-          preview(color);
-          if (previous !== color) commit(color);
+          apply(previous);
         });
-        return element;
+        return slider;
       }
 
       const area = control("cx-color-palette__area", 100,
@@ -437,12 +543,12 @@ define({
         (x, y) => { hsv[0] = Math.min(360, Math.max(0, hsv[0] + (x + y) * 5)); });
       popup.append(area, strip);
       localize(() => {
-        popup.setAttribute("aria-label", local("选色", "Color picker"));
-        area.setAttribute("aria-label", local("饱和度和亮度", "Saturation and brightness"));
-        strip.setAttribute("aria-label", local("色相", "Hue"));
+        popup.ariaLabel = local("选色", "Color picker");
+        area.ariaLabel = local("饱和度和亮度", "Saturation and brightness");
+        strip.ariaLabel = local("色相", "Hue");
         paint();
       });
-      popup.addEventListener("beforetoggle", (event) => { if (event.newState === "closed") cancel(event); });
+      popup.addEventListener("beforetoggle", (event) => { if (event.newState === "closed") drag.cancel(); });
 
       return {
         popup,
@@ -450,65 +556,27 @@ define({
           if (hsvToHex(hsv) !== color) hsv = hexToHsv(color);
           paint();
         },
-        isDragging: () => Boolean(drag),
+        isDragging: () => drag.active,
       };
     }
 
-    // ========== 6. Native Appearance settings ==========
-    function createSettingsRow(key, control) {
-      const row = document.createElement("div");
-      const labelArea = document.createElement("div");
-      const labelText = document.createElement("div");
-      const caption = document.createElement("label");
-      const help = document.createElement("div");
-      help.id = `cx-ui-${key}-description`;
-      const status = document.createElement("div");
-      status.setAttribute("role", "status");
-      labelText.append(caption, help, status);
-      labelArea.append(labelText);
-      control.id = `cx-ui-${key}`;
-      control.setAttribute("aria-describedby", help.id);
-      caption.htmlFor = control.id;
-      const controls = document.createElement("div");
-      row.append(labelArea, controls);
-
-      function matchRow(reference) {
-        const [nativeLabel, nativeControls] = reference.children;
-        const nativeText = nativeLabel?.firstElementChild;
-        row.className = `cx-panel-colors__row ${reference.className}`;
-        labelArea.className = nativeLabel?.className ?? "";
-        labelText.className = nativeText?.className ?? "";
-        caption.className = nativeText?.firstElementChild?.className ?? "";
-        help.className = status.className = nativeText?.children[1]?.className ?? "";
-        controls.className = nativeControls?.className ?? "";
-        return nativeControls;
-      }
-
-      return { row, controls, status, caption, help, matchRow };
-    }
-
+    // ========== 7. Native Appearance settings ==========
     const fields = panels.map(({ key, label, description }) => {
-      const picker = document.createElement("button");
-      picker.type = "button";
-      picker.className = "cx-panel-colors__trigger";
-      const { row, controls, status, caption, help, matchRow } = createSettingsRow(key, picker);
-      const swatch = document.createElement("span");
-      swatch.className = "cx-panel-colors__swatch";
-      swatch.setAttribute("aria-hidden", "true");
-
-      const hex = document.createElement("input");
-      hex.type = "text";
-      hex.maxLength = 7;
-      hex.spellcheck = false;
-      hex.setAttribute("aria-describedby", help.id);
-      const colorField = document.createElement("div");
-      colorField.className = "cx-panel-colors__field";
+      const id = `cx-ui-${key}`;
+      const help = element("div", { id: `${id}-description` });
+      const status = element("div", { role: "status" });
+      const caption = element("label", { htmlFor: id });
+      const labelText = element("div", {}, caption, help, status);
+      const labelArea = element("div", {}, labelText);
+      const picker = element("button", { id, type: "button", className: "cx-panel-colors__trigger" });
+      const swatch = element("span", { className: "cx-panel-colors__swatch", ariaHidden: "true" });
+      const hex = element("input", { type: "text", maxLength: 7, spellcheck: false });
+      for (const input of [picker, hex]) input.setAttribute("aria-describedby", help.id);
       const palette = createPalette(picker, showColor, updateColor);
-      colorField.append(picker, swatch, hex, palette.popup);
-
-      const reset = document.createElement("button");
-      reset.type = "button";
-      reset.className = "cx-panel-colors__reset";
+      const colorField = element("div", { className: "cx-panel-colors__field" }, picker, swatch, hex, palette.popup);
+      const reset = element("button", { type: "button", className: "cx-panel-colors__reset" });
+      const controls = element("div", {}, reset, colorField);
+      const row = element("div", {}, labelArea, controls);
       let saving = false;
       let notice;
 
@@ -518,12 +586,13 @@ define({
       }
 
       localize(() => {
-        caption.textContent = local(label["zh-CN"], label.en);
+        const [zh, en] = label;
+        caption.textContent = local(zh, en);
         help.textContent = local(...description);
         if (key === "windowColor") hex.placeholder = local("默认", "Default");
-        hex.setAttribute("aria-label", local(`${label["zh-CN"]}的十六进制颜色`, `${label.en} hex color`));
+        hex.ariaLabel = local(`${zh}的十六进制颜色`, `${en} hex color`);
         reset.textContent = local("恢复默认", "Reset to default");
-        reset.setAttribute("aria-label", local(`恢复${label["zh-CN"]}的默认颜色`, `Reset ${label.en} color`));
+        reset.ariaLabel = local(`恢复${zh}的默认颜色`, `Reset ${en} color`);
         showNotice(notice);
       });
 
@@ -547,8 +616,7 @@ define({
         saving = picker.disabled = hex.disabled = reset.disabled = true;
         showNotice();
         try {
-          const values = await persist({ [panelColorKey(key)]: color });
-          if (values && !api.signal.aborted) applyPanelColors(values);
+          await saveAppearance({ [panelColorKey(key)]: color });
         } catch {
           showNotice(["颜色保存失败，请重试。", "Could not save the color. Try again."]);
         } finally {
@@ -572,64 +640,51 @@ define({
         hex.blur();
       });
       reset.addEventListener("click", () => updateColor(null));
-      controls.append(reset, colorField);
 
       function matchLayout(reference) {
-        const nativeControls = matchRow(reference);
-        colorField.className = `cx-panel-colors__field ${nativeControls?.firstElementChild?.className ?? ""}`;
-        hex.className = nativeControls?.querySelector("input")?.className ?? "";
+        const [nativeLabel, nativeControls] = reference.children;
+        const nativeText = nativeLabel?.firstElementChild;
+        for (const [node, sample, base] of [
+          [row, reference, "cx-panel-colors__row"], [labelArea, nativeLabel], [labelText, nativeText],
+          [caption, nativeText?.firstElementChild], [help, nativeText?.children[1]], [status, nativeText?.children[1]],
+          [controls, nativeControls], [colorField, nativeControls?.firstElementChild, "cx-panel-colors__field"],
+          [hex, nativeControls?.querySelector("input")],
+        ]) node.className = [base, sample?.className].filter(Boolean).join(" ");
       }
 
       return { row, refresh, matchLayout };
     });
 
-    // ========== 7. Custom themes in the native theme picker ==========
-    async function selectIsland(enabled) {
-      const values = await persist({ macosMode: enabled });
+    // ========== 8. Custom themes in the native theme picker ==========
+    async function saveAppearance(patch) {
+      const values = await persist(patch);
       if (values && !api.signal.aborted) applyPanelColors(values);
     }
 
     const themeName = ["island 毛玻璃", "Island Frosted Glass"];
-    const themeChoice = document.createElement("button");
-    const themeDisplay = document.createElement("span");
+    const themeChoice = element("button");
+    const themeDisplay = element("span");
     localize(() => { themeDisplay.textContent = local(...themeName); });
-    const customThemes = document.createElement("div");
-    customThemes.setAttribute("role", "none");
-    const themeGroup = document.createElement("button");
-    const themePopup = document.createElement("div");
-    const themeStatus = document.createElement("div");
-    themeStatus.className = "cx-theme-status";
-    themeStatus.setAttribute("role", "status");
-    themeGroup.id = "cx-custom-themes";
-    themeGroup.setAttribute("aria-haspopup", "menu");
+    const themeStatus = element("div", { className: "cx-theme-status", role: "status" });
+    const themePopup = element("div", { id: "cx-custom-theme-menu", popover: "manual", role: "menu" },
+      themeChoice, themeStatus);
+    const themeGroup = element("button", { id: "cx-custom-themes", ariaHasPopup: "menu", ariaExpanded: "false",
+      className: "cx-theme-option cx-theme-group" });
     themeGroup.setAttribute("aria-controls", "cx-custom-theme-menu");
-    themeGroup.setAttribute("aria-expanded", "false");
-    themePopup.id = "cx-custom-theme-menu";
-    themePopup.setAttribute("popover", "manual");
-    themePopup.setAttribute("role", "menu");
     themePopup.setAttribute("aria-labelledby", themeGroup.id);
-    themeGroup.className = "cx-theme-option cx-theme-group";
+    const customThemes = element("div", { role: "none" }, themeGroup, themePopup);
     for (const [button, role, label, adornment] of [
       [themeGroup, "menuitem", ["自定义主题", "Custom themes"], "›"],
       [themeChoice, "menuitemradio", themeName, "✓"],
     ]) {
-      button.type = "button";
-      button.tabIndex = -1;
-      button.setAttribute("role", role);
-      const badge = document.createElement("span");
-      const text = document.createElement("span");
-      const trailing = document.createElement("span");
-      badge.className = "cx-theme-badge";
-      badge.textContent = "Aa";
-      badge.setAttribute("aria-hidden", "true");
+      Object.assign(button, { type: "button", tabIndex: -1, role });
+      const text = element("span");
       localize(() => { text.textContent = local(...label); });
-      trailing.className = "cx-theme-trailing";
-      trailing.textContent = adornment;
-      trailing.setAttribute("aria-hidden", "true");
-      button.append(badge, text, trailing);
+      button.append(
+        element("span", { className: "cx-theme-badge", textContent: "Aa", ariaHidden: "true" }), text,
+        element("span", { className: "cx-theme-trailing", textContent: adornment, ariaHidden: "true" }),
+      );
     }
-    themePopup.append(themeChoice, themeStatus);
-    customThemes.append(themeGroup, themePopup);
 
     let themeMenu;
     let nativeThemeLabel;
@@ -640,7 +695,8 @@ define({
       }
     });
     const markedThemeMenus = new Set();
-    const visibleMenuItems = (menu) => [...menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')]
+    const menuItem = '[role="menuitem"], [role="menuitemradio"]';
+    const visibleMenuItems = (menu) => [...menu.querySelectorAll(menuItem)]
       .filter((item) => item.closest('[role="menu"]') === menu && item !== themeGroup &&
         item.getAttribute("aria-disabled") !== "true" && item.getClientRects().length);
     const inThemeMenu = (menu) => menu && themeMenu && (menu === themeMenu ||
@@ -671,7 +727,7 @@ define({
       selectingTheme = true;
       themeStatus.textContent = "";
       try {
-        if (appearanceMode !== "macos") await selectIsland(true);
+        if (!appearanceMode) await saveAppearance({ macosMode: true });
         closeCustomThemes();
         if (themeMenu?.isConnected) sendMenuKey(themeMenu, "Escape");
       } catch {
@@ -683,18 +739,18 @@ define({
 
     document.addEventListener("pointerover", (event) => {
       if (!themeMenu?.contains(event.target) || customThemes.contains(event.target)) return;
-      if (event.target.closest('[role="menuitem"], [role="menuitemradio"]')) closeCustomThemes();
+      if (event.target.closest(menuItem)) closeCustomThemes();
     }, { signal: api.signal });
     document.addEventListener("menu.itemSelect", (event) => {
       if ((appearanceMode || selectingTheme) && event.target.matches('[role="menuitemradio"]') &&
           !themePopup.contains(event.target) && inThemeMenu(event.target.closest('[role="menu"]'))) {
-        selectIsland(false).catch((error) => console.warn("Could not switch appearance theme", error));
+        saveAppearance({ macosMode: false }).catch((error) => console.warn("Could not switch appearance theme", error));
       }
     }, { capture: true, signal: api.signal });
     document.addEventListener("keydown", (event) => {
       if (!themeMenu?.contains(event.target)) return;
       const items = visibleMenuItems(themeMenu);
-      const item = event.target.closest('[role="menuitem"], [role="menuitemradio"]');
+      const item = event.target.closest(menuItem);
       const openKey = themeMenu.dir === "rtl" ? "ArrowLeft" : "ArrowRight";
       const closeKey = openKey === "ArrowLeft" ? "ArrowRight" : "ArrowLeft";
       let next;
@@ -724,7 +780,7 @@ define({
     }, { capture: true, signal: api.signal });
 
     function syncThemeChooser(visible) {
-      const trigger = visible ? document.querySelector('[data-settings-search-entry="appearance-theme"] button[aria-haspopup="menu"]') : null;
+      const trigger = visible ? findVisible('[data-settings-search-entry="appearance-theme"] button[aria-haspopup="menu"]') : undefined;
       const label = trigger?.querySelector(".truncate") ?? null;
       if (label !== nativeThemeLabel) {
         if (nativeThemeLabel) api.dom.unmark(nativeThemeLabel, "native-theme-label");
@@ -736,7 +792,8 @@ define({
           api.dom.mount(themeDisplay, label, "after");
         }
       }
-      const menu = trigger && document.getElementById(trigger.getAttribute("aria-controls") ?? "");
+      const controlled = trigger && document.getElementById(trigger.getAttribute("aria-controls") ?? "");
+      const menu = controlled?.matches('[role="menu"]') ? controlled : null;
       if (menu !== themeMenu) {
         closeCustomThemes();
         customThemes.remove();
@@ -763,7 +820,7 @@ define({
         }
       }
       if (themeMenu) {
-        for (const menu of document.querySelectorAll('[data-radix-menu-content][role="menu"]')) {
+        for (const menu of document.querySelectorAll('[role="menu"]')) {
           if (menu !== themePopup && inThemeMenu(menu) && !markedThemeMenus.has(menu)) {
             api.dom.mark(menu, "native-theme-menu");
             markedThemeMenus.add(menu);
@@ -773,10 +830,9 @@ define({
     }
 
     function syncAppearance() {
-      const foreground = [...document.querySelectorAll('[data-settings-panel] [data-settings-search-entry="appearance-foreground-color"]')]
-        .find((row) => row.getClientRects().length);
+      const foreground = findVisible('[data-settings-search-entry="appearance-foreground-color"]');
       syncThemeChooser(Boolean(foreground));
-      if (!foreground) {
+      if (!foreground?.children[0]?.firstElementChild || !foreground.children[1]?.firstElementChild) {
         for (const { row } of fields) row.remove();
         return;
       }
@@ -796,27 +852,38 @@ define({
     void installCliInstructions(api, language);
 
     applyPanelColors(settings);
-    const refreshWindow = () => applyPanelColors(panelSettings);
-    function refreshFrostedColors() {
-      refreshWindow();
-      if (appearanceMode === "macos") {
-        for (const { row, refresh } of fields) if (row.isConnected) refresh();
-      }
-    }
-    systemTheme.addEventListener("change", refreshFrostedColors, { signal: api.signal });
-    titlebar?.addEventListener("geometrychange", refreshWindow, { signal: api.signal });
-    api.storage.onChange((values) => {
+    function refreshColors(values = panelSettings) {
       applyPanelColors(values);
       for (const { row, refresh } of fields) if (row.isConnected) refresh();
-    });
+    }
+    systemTheme.addEventListener("change", () => {
+      if (appearanceMode) refreshColors();
+      else applyPanelColors(panelSettings);
+    }, { signal: api.signal });
+    titlebar?.addEventListener("geometrychange", () => applyPanelColors(panelSettings), { signal: api.signal });
+    api.storage.onChange(refreshColors);
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
     mutations.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-settings-search-entry"],
+      attributeFilter: [
+        "data-settings-search-entry",
+        "data-app-shell-active-page",
+        "data-app-shell-header-toolbar",
+        "data-app-shell-main-content-layout",
+        "data-app-shell-main-pane",
+        "data-app-shell-sidebar-open",
+        "data-app-shell-tabs",
+        "data-app-shell-trailing-sidebar-visible",
+        "aria-hidden",
+        "aria-pressed",
+        "hidden",
+        "inert",
+      ],
     });
     mutations.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "lang"] });
+    window.addEventListener("resize", schedule, { signal: api.signal });
     sync();
   },
 });
@@ -828,8 +895,10 @@ async function installCliInstructions(api, language) {
   try {
     const { __webpack_require__: runtime } = await import(entry.src);
     const modules = Object.values(runtime?.c ?? {}).map(({ exports }) => exports);
-    const react = modules.find((module) => module?.createElement && module?.useContext && module?.useSyncExternalStore);
-    const jsx = modules.find((module) => module?.jsxs && Object.getOwnPropertyDescriptor(module, "jsx")?.writable);
+    const react = modules.find((module) => ["createElement", "createContext", "useContext", "useEffect",
+      "useRef", "useState", "useSyncExternalStore"].every((name) => typeof module?.[name] === "function"));
+    const jsx = modules.find((module) => typeof module?.jsx === "function" && typeof module.jsxs === "function" &&
+      Object.getOwnPropertyDescriptor(module, "jsx")?.writable);
     if (react && jsx && !api.signal.aborted) bindCliInstructions(api, language, react, jsx);
   } catch (error) {
     console.warn("Island could not connect to the native instructions editor", error);
@@ -894,7 +963,8 @@ function bindCliInstructions(api, language, react, jsx) {
       setStatus(Object.hasOwn(messages, detail) ? { message: detail } : { message: "failed", detail });
     }
 
-    async function invoke(method, params) {
+    async function invoke(operation, params) {
+      const method = `instructions.${operation}`;
       if (hostId === "local") return api.backend.invoke(method, params);
       const { result } = await manager.sendRequest("codexhost/extensions/backend/invoke", {
         id: "codexhost-chat-width", method, params,
@@ -907,7 +977,7 @@ function bindCliInstructions(api, language, react, jsx) {
       let active = true;
       const isCurrent = () => active && isOpen() && manager === route();
       if (manager && !api.signal.aborted) void Promise.all([
-        installedClis(hostId, manager), invoke("instructions.profiles"),
+        installedClis(hostId, manager), invoke("profiles"),
       ]).then(([installed, profiles]) => {
         if (!isCurrent()) return;
         const clis = installed.filter(({ id }) => id !== "codex")
@@ -934,17 +1004,15 @@ function bindCliInstructions(api, language, react, jsx) {
       setStatus(null);
       if (reading) setFile(null);
 
-      function checkHost() {
-        if (!options || options.manager !== route()) {
-          throw new Error("hostChanged");
-        }
-      }
+      const checkHost = () => {
+        if (!options || options.manager !== route()) throw new Error("hostChanged");
+      };
       try {
         checkHost();
         const params = { cli };
         if (!reading) params.revision = file.revision;
         if (method === "save") params.text = text;
-        const result = await invoke(`instructions.${method}`, params);
+        const result = await invoke(method, params);
         if (!isOpen()) return;
         checkHost();
         const problem = Object.keys(messages).find((key) => result[key]);
@@ -981,7 +1049,7 @@ function bindCliInstructions(api, language, react, jsx) {
       source,
     );
     const nativeProps = thirdParty ? {
-      contents: file?.text,
+      contents: file?.text, isFetching: false,
       hasOverride: false,
       hasError: !file && Boolean(status),
       isSaving: busy && Boolean(file),
@@ -989,7 +1057,7 @@ function bindCliInstructions(api, language, react, jsx) {
       refetch: () => void run("read"),
       onSave: (text, callbacks) => void run("save", { text, ...callbacks }),
     } : null;
-    return h(context.Provider, { value: toolbar }, h(native, { ...props, ...nativeProps, isFetching: false, key: selected }));
+    return h(context.Provider, { value: toolbar }, h(native, { ...props, ...nativeProps, key: selected }));
   }
 
   function Document({ native, props }) {
@@ -1003,7 +1071,7 @@ function bindCliInstructions(api, language, react, jsx) {
     let component;
     if (typeof type === "function" && typeof props?.onClose === "function" && !api.signal.aborted) {
       if (props.kind === "agents-md" && typeof props.onSave === "function" &&
-          (props.hostId === "local" || props.hostId?.startsWith("remote-ssh"))) {
+          (props.hostId === "local" || typeof props.hostId === "string" && props.hostId.startsWith("remote-ssh"))) {
         component = Editor;
       } else if (props.layout === "document" && props.title?.props?.id === "settings.personalization.agents.fileTitle" &&
           typeof props.dirty === "boolean" && props.toolbarActions?.type) {
